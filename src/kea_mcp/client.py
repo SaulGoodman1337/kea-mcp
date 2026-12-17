@@ -9,15 +9,19 @@ Response: over HTTP Kea always wraps the answer in a list of one element
 
 from __future__ import annotations
 
+import base64
 import logging
+import os
 import ssl
+import threading
+from collections.abc import Generator
 from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import Any
 
 import httpx
 
-from .config import KeaServer, Settings
+from .config import KeaServer, Settings, read_secret_file
 from .safety import check_write_allowed
 
 log = logging.getLogger("kea_mcp")
@@ -41,7 +45,7 @@ RESULT_TEXT = {
     3: "empty: nothing found or nothing affected",
     4: "conflict with server state or configuration",
     5: "failed, configuration partially altered and not rolled back",
-    401: "unauthorized: missing or wrong credentials (KEA_USERNAME / KEA_PASSWORD)",
+    401: "unauthorized: missing or wrong credentials (KEA_USERNAME / KEA_PASSWORD[_FILE])",
     403: "forbidden: the credentials are not allowed to run this command",
 }
 
@@ -126,12 +130,84 @@ def make_ssl_context(settings: Settings) -> ssl.SSLContext:
     return ctx
 
 
+class PasswordSource:
+    """Current basic-auth password.
+
+    With KEA_PASSWORD_FILE the file is checked (stat) before every request and
+    read again when it changed, so a rotated password is picked up without a
+    restart. If the file cannot be read, the last good value is kept, then
+    KEA_PASSWORD. The password is never logged."""
+
+    def __init__(self, path: str | None, initial: str | None, fallback: str | None):
+        self.path = path
+        self._value = initial
+        self._fallback = fallback
+        self._key: tuple[int, int, int] | None = None
+        self._lock = threading.Lock()
+        if path:
+            self._key = self._stat()
+
+    def _stat(self) -> tuple[int, int, int] | None:
+        try:
+            st = os.stat(self.path)  # type: ignore[arg-type]
+        except OSError:
+            return None
+        return (st.st_ino, st.st_mtime_ns, st.st_size)
+
+    def get(self, *, force: bool = False) -> str | None:
+        if not self.path:
+            return self._value
+        with self._lock:
+            key = self._stat()
+            if key is not None and (force or key != self._key):
+                try:
+                    value = read_secret_file(self.path)
+                except OSError as exc:
+                    log.warning("cannot read KEA_PASSWORD_FILE (%s), keeping the previous password", exc.strerror)
+                else:
+                    if value:
+                        if self._value is not None and value != self._value:
+                            log.info("KEA_PASSWORD_FILE changed, using the new password")
+                        self._value = value
+                    self._key = key
+            elif key is None and self._key is not None:
+                log.warning("KEA_PASSWORD_FILE is not readable, keeping the previous password")
+                self._key = None
+            return self._value if self._value is not None else self._fallback
+
+
+class ReloadingBasicAuth(httpx.Auth):
+    """Basic auth that takes the password from a PasswordSource for every
+    request. On 401 the password is read again (bypassing the stat cache);
+    if it differs from the one just sent, the request is repeated once."""
+
+    def __init__(self, username: str, source: PasswordSource):
+        self.username = username
+        self.source = source
+
+    def _header(self, password: str | None) -> str:
+        raw = f"{self.username}:{password or ''}".encode()
+        return "Basic " + base64.b64encode(raw).decode("ascii")
+
+    def auth_flow(self, request: httpx.Request) -> Generator[httpx.Request, httpx.Response, None]:
+        used = self.source.get()
+        request.headers["Authorization"] = self._header(used)
+        response = yield request
+        if response.status_code == 401 and self.source.path:
+            fresh = self.source.get(force=True)
+            if fresh != used:
+                log.info("HTTP 401 with the previous password, retrying once with the new one")
+                request.headers["Authorization"] = self._header(fresh)
+                yield request
+
+
 class KeaClient:
     def __init__(self, settings: Settings, transport: httpx.AsyncBaseTransport | None = None):
         self.settings = settings
         auth = None
         if settings.username:
-            auth = httpx.BasicAuth(settings.username, settings.password or "")
+            source = PasswordSource(settings.password_file, settings.password, settings.password_env)
+            auth = ReloadingBasicAuth(settings.username, source)
         verify: bool | ssl.SSLContext = settings.verify_tls
         if settings.verify_tls:
             verify = make_ssl_context(settings)

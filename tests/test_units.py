@@ -146,3 +146,86 @@ def test_tls_strict_flag():
     if strict:
         assert not relaxed.verify_flags & strict
         assert (default.verify_flags & strict) == (ssl.create_default_context().verify_flags & strict)
+
+
+def _auth_transport(expected_user: str, accepted: dict[str, str], seen: list[str]):
+    """Mock Kea that accepts only accepted['pw'] and records every Authorization header."""
+    import base64
+
+    def _h(request: httpx.Request) -> httpx.Response:
+        header = request.headers.get("Authorization", "")
+        seen.append(header)
+        good = "Basic " + base64.b64encode(f"{expected_user}:{accepted['pw']}".encode()).decode()
+        if header != good:
+            return httpx.Response(401, json={"result": 401, "text": "Unauthorized"})
+        return httpx.Response(200, json=[{"result": 0, "text": "", "arguments": {"pid": 1}}])
+
+    return httpx.MockTransport(_h)
+
+
+async def test_password_file_rotation_without_restart(tmp_path):
+    """The password file is rotated while the server runs: no restart needed."""
+    pw = tmp_path / "pw"
+    pw.write_text("old-pw\n")
+    s = load_settings({"KEA_URL": "http://k.example:8000", "KEA_USERNAME": "u", "KEA_PASSWORD_FILE": str(pw)})
+    accepted = {"pw": "old-pw"}
+    seen: list[str] = []
+    c = KeaClient(s, transport=_auth_transport("u", accepted, seen))
+    assert (await c.send("status-get")).ok
+
+    # Rotation on the Kea side: old password now gives 401 ...
+    accepted["pw"] = "new-pw"
+    assert (await c.send("status-get")).result == 401
+    # ... until the file is rotated too; then the same client works again.
+    pw.write_text("new-pw\n")
+    assert (await c.send("status-get")).ok
+    await c.aclose()
+
+
+async def test_password_reread_and_single_retry_on_401(tmp_path):
+    """File changed but the stat cache still matches (same size/mtime): a 401 forces a re-read and one retry."""
+    import os
+
+    pw = tmp_path / "pw"
+    pw.write_text("old-pw\n")
+    s = load_settings({"KEA_URL": "http://k.example:8000", "KEA_USERNAME": "u", "KEA_PASSWORD_FILE": str(pw)})
+    accepted = {"pw": "old-pw"}
+    seen: list[str] = []
+    c = KeaClient(s, transport=_auth_transport("u", accepted, seen))
+    assert (await c.send("status-get")).ok
+    st = pw.stat()
+    pw.write_text("new-pw\n")  # same length
+    os.utime(pw, ns=(st.st_atime_ns, st.st_mtime_ns))  # same mtime: stat cache cannot notice
+    accepted["pw"] = "new-pw"
+    seen.clear()
+    assert (await c.send("status-get")).ok
+    assert len(seen) == 2  # first try with the cached old password, one retry with the new one
+
+    # Still wrong after re-reading: exactly one request, no retry loop.
+    accepted["pw"] = "something-else"
+    seen.clear()
+    assert (await c.send("status-get")).result == 401
+    assert len(seen) == 1
+    await c.aclose()
+
+
+async def test_password_env_fallback_when_file_unreadable(tmp_path):
+    pw = tmp_path / "pw"
+    pw.write_text("file-pw\n")
+    s = load_settings({"KEA_URL": "http://k.example:8000", "KEA_USERNAME": "u", "KEA_PASSWORD_FILE": str(pw), "KEA_PASSWORD": "env-pw"})
+    assert s.password == "file-pw" and s.password_file == str(pw)
+    assert "file-pw" not in repr(s) and "env-pw" not in repr(s)
+    accepted = {"pw": "file-pw"}
+    seen: list[str] = []
+    c = KeaClient(s, transport=_auth_transport("u", accepted, seen))
+    assert (await c.send("status-get")).ok
+    pw.unlink()  # file gone: last good password from the file is kept
+    assert (await c.send("status-get")).ok
+    await c.aclose()
+
+    # File missing from the start: the env password is used.
+    s2 = load_settings({"KEA_URL": "http://k.example:8000", "KEA_USERNAME": "u", "KEA_PASSWORD_FILE": str(pw), "KEA_PASSWORD": "env-pw"})
+    accepted["pw"] = "env-pw"
+    c2 = KeaClient(s2, transport=_auth_transport("u", accepted, seen))
+    assert (await c2.send("status-get")).ok
+    await c2.aclose()

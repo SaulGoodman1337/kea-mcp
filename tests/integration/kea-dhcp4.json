@@ -1,0 +1,50 @@
+{
+  "Dhcp4": {
+    "interfaces-config": { "interfaces": [] },
+    "control-sockets": [
+      {
+        "socket-type": "http",
+        "socket-address": "127.0.0.1",
+        "socket-port": 8000,
+        "authentication": {
+          "type": "basic",
+          "realm": "kea-test",
+          "directory": "/etc/kea",
+          "clients": [ { "user-file": "kea-mcp-test.user", "password-file": "kea-mcp-test.password" } ]
+        }
+      }
+    ],
+    "lease-database": { "type": "memfile", "lfc-interval": 0 },
+    "hooks-libraries": [
+      { "library": "libdhcp_lease_cmds.so" },
+      { "library": "libdhcp_host_cmds.so" },
+      { "library": "libdhcp_subnet_cmds.so" },
+      { "library": "libdhcp_class_cmds.so" },
+      { "library": "libdhcp_stat_cmds.so" }
+    ],
+    "valid-lifetime": 3600,
+    "client-classes": [
+      { "name": "printers", "test": "substring(option[60].hex,0,4) == 'HP  '" }
+    ],
+    "subnet4": [
+      {
+        "id": 1,
+        "subnet": "192.0.2.0/24",
+        "pools": [ { "pool": "192.0.2.100-192.0.2.199" } ],
+        "option-data": [ { "name": "routers", "data": "192.0.2.1" } ],
+        "reservations": [
+          { "hw-address": "02:00:00:00:00:01", "ip-address": "192.0.2.10", "hostname": "fixed-host" }
+        ]
+      }
+    ],
+    "shared-networks": [
+      {
+        "name": "lab",
+        "subnet4": [
+          { "id": 2, "subnet": "198.51.100.0/24", "pools": [ { "pool": "198.51.100.10-198.51.100.50" } ] }
+        ]
+      }
+    ],
+    "loggers": [ { "name": "kea-dhcp4", "output-options": [ { "output": "stderr" } ], "severity": "INFO" } ]
+  }
+}

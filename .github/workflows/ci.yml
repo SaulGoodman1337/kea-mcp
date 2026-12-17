@@ -1,0 +1,72 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        python: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install -e ".[dev]"
+      - run: ruff check src tests && ruff format --check src tests
+      - run: pytest -q -m "not integration"
+
+  integration:
+    # Runs the tools against a real, disposable Kea 3.0 DHCPv4 server
+    # (no DHCP interfaces, only the HTTP control socket on localhost).
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - kea: "3-0"
+            key: "B16C44CD45514C3C"
+          - kea: "3-2"
+            key: "720DD962343B440F"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install Kea from the ISC package repository
+        run: |
+          curl -1sLf "https://dl.cloudsmith.io/public/isc/kea-${{ matrix.kea }}/gpg.${{ matrix.key }}.key" \
+            | sudo gpg --dearmor -o /usr/share/keyrings/isc-kea.gpg
+          echo "deb [signed-by=/usr/share/keyrings/isc-kea.gpg] https://dl.cloudsmith.io/public/isc/kea-${{ matrix.kea }}/deb/ubuntu noble main" \
+            | sudo tee /etc/apt/sources.list.d/isc-kea.list
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq isc-kea-dhcp4 isc-kea-hooks
+          kea-dhcp4 -V | head -1
+      - name: Start Kea
+        run: |
+          sudo systemctl stop isc-kea-dhcp4-server || true
+          sudo mkdir -p /var/lib/kea /run/kea /etc/kea
+          printf 'kea-mcp-test' | sudo tee /etc/kea/kea-mcp-test.user > /dev/null
+          printf 'test-only-password' | sudo tee /etc/kea/kea-mcp-test.password > /dev/null
+          sudo kea-dhcp4 -t tests/integration/kea-dhcp4.json
+          sudo sh -c 'nohup kea-dhcp4 -c tests/integration/kea-dhcp4.json > /tmp/kea.log 2>&1 &'
+          for i in $(seq 1 20); do
+            curl -sf -u kea-mcp-test:test-only-password -H 'Content-Type: application/json' \
+              -d '{"command":"status-get"}' http://127.0.0.1:8000/ && break
+            sleep 1
+          done
+      - run: pip install -e ".[dev]"
+      - name: Integration tests
+        env:
+          KEA_TEST_URL: http://127.0.0.1:8000
+          KEA_TEST_USERNAME: kea-mcp-test
+          KEA_TEST_PASSWORD: test-only-password
+        run: pytest -q -m integration
+      - if: failure()
+        run: sudo cat /tmp/kea.log | tail -100

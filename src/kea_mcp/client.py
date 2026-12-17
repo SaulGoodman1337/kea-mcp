@@ -111,6 +111,21 @@ def parse_response(server: str, command: str, payload: Any) -> KeaResponse:
     )
 
 
+def make_ssl_context(settings: Settings) -> ssl.SSLContext:
+    """TLS context that verifies chain and hostname.
+
+    Python 3.13+ enables VERIFY_X509_STRICT by default, which rejects many
+    self-made CAs (e.g. a CA certificate without a keyUsage extension).
+    KEA_TLS_STRICT=false clears only that flag; chain and hostname are still verified."""
+    ctx = ssl.create_default_context(cafile=settings.ca_file)
+    strict = getattr(ssl, "VERIFY_X509_STRICT", 0)
+    if not settings.tls_strict and strict:
+        ctx.verify_flags &= ~strict
+    if settings.client_cert:
+        ctx.load_cert_chain(settings.client_cert, settings.client_key)
+    return ctx
+
+
 class KeaClient:
     def __init__(self, settings: Settings, transport: httpx.AsyncBaseTransport | None = None):
         self.settings = settings
@@ -118,11 +133,8 @@ class KeaClient:
         if settings.username:
             auth = httpx.BasicAuth(settings.username, settings.password or "")
         verify: bool | ssl.SSLContext = settings.verify_tls
-        if settings.verify_tls and (settings.ca_file or settings.client_cert):
-            ctx = ssl.create_default_context(cafile=settings.ca_file)
-            if settings.client_cert:
-                ctx.load_cert_chain(settings.client_cert, settings.client_key)
-            verify = ctx
+        if settings.verify_tls:
+            verify = make_ssl_context(settings)
         self._http = httpx.AsyncClient(
             auth=auth,
             verify=verify,

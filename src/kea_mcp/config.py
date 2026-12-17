@@ -66,6 +66,9 @@ class Settings:
     client_cert: str | None = None
     client_key: str | None = None
     verify_tls: bool = True
+    # false: accept CA certificates that fail Python's strict X.509 checks
+    # (VERIFY_X509_STRICT), e.g. a missing keyUsage extension.
+    tls_strict: bool = True
     # Only needed for the legacy Kea Control Agent (Kea < 3.1.8):
     # e.g. "dhcp4". Leave empty when talking to a daemon directly.
     service: str | None = None
@@ -141,6 +144,7 @@ def load_settings(env: dict[str, str] | None = None) -> Settings:
         client_cert=e.get("KEA_CLIENT_CERT") or None,
         client_key=e.get("KEA_CLIENT_KEY") or None,
         verify_tls=_bool(e.get("KEA_TLS_VERIFY"), True),
+        tls_strict=_bool(e.get("KEA_TLS_STRICT"), True),
         service=e.get("KEA_SERVICE") or None,
         timeout=timeout,
         allow_write=_bool(e.get("KEA_ALLOW_WRITE"), False),

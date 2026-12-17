@@ -132,3 +132,17 @@ def test_apply_delta():
     )
     assert "valid-lifetime" not in removed and removed["option-data"] == []
     assert removed["pools"] == [{"pool": "192.0.2.10-192.0.2.20", "option-data": []}]
+
+
+def test_tls_strict_flag():
+    import ssl
+
+    from kea_mcp.client import make_ssl_context
+
+    strict = getattr(ssl, "VERIFY_X509_STRICT", 0)
+    default = make_ssl_context(load_settings({"KEA_URL": "https://k.example:8000"}))
+    relaxed = make_ssl_context(load_settings({"KEA_URL": "https://k.example:8000", "KEA_TLS_STRICT": "false"}))
+    assert relaxed.verify_mode == ssl.CERT_REQUIRED and relaxed.check_hostname
+    if strict:
+        assert not relaxed.verify_flags & strict
+        assert (default.verify_flags & strict) == (ssl.create_default_context().verify_flags & strict)

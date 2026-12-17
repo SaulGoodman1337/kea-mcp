@@ -43,6 +43,7 @@ Everything is configured with environment variables. Nothing is stored by the se
 | `KEA_CA_FILE` | system CAs | CA bundle or the pinned self-signed certificate of the Kea server |
 | `KEA_CLIENT_CERT`, `KEA_CLIENT_KEY` | | Client certificate for `cert-required` HTTPS sockets |
 | `KEA_TLS_VERIFY` | `true` | Set to `false` only for testing |
+| `KEA_TLS_STRICT` | `true` | `false` accepts CA certificates that fail Python 3.13's strict X.509 checks (e.g. no keyUsage extension). Chain and hostname are still verified |
 | `KEA_SERVICE` | | Only for the legacy Control Agent: `dhcp4` or `dhcp6` |
 | `KEA_ALLOW_WRITE` | `false` | Allow real changes (`dry_run=false`) |
 | `KEA_BLOCK_COMMANDS` | | Extra commands to block (comma separated) |

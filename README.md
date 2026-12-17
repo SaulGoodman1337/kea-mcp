@@ -26,7 +26,7 @@ It talks to Kea only through the official [management API](https://kea.readthedo
 ## Install
 
 ```sh
-pipx install git+https://github.com/<owner>/kea-mcp
+pipx install git+https://github.com/SaulGoodman1337/kea-mcp
 # or, from a checkout
 pip install .
 ```

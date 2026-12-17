@@ -39,7 +39,7 @@ Everything is configured with environment variables. Nothing is stored by the se
 |---|---|---|
 | `KEA_URL` | (required) | Control socket URL(s). `https://kea1.example.org:8000` or `primary=https://kea1.example.org:8000,standby=https://kea2.example.org:8000` |
 | `KEA_USERNAME` | | Basic auth user |
-| `KEA_PASSWORD` / `KEA_PASSWORD_FILE` | | Basic auth password, or a file containing it (preferred) |
+| `KEA_PASSWORD` / `KEA_PASSWORD_FILE` | | Basic auth password, or a file containing it (preferred). The file is re-read when it changes and once after a 401, so a rotated password works without restarting the server. With both set, the file wins and `KEA_PASSWORD` is only the fallback when the file cannot be read. |
 | `KEA_CA_FILE` | system CAs | CA bundle or the pinned self-signed certificate of the Kea server |
 | `KEA_CLIENT_CERT`, `KEA_CLIENT_KEY` | | Client certificate for `cert-required` HTTPS sockets |
 | `KEA_TLS_VERIFY` | `true` | Set to `false` only for testing |

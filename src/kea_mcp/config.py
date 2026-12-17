@@ -34,13 +34,19 @@ def _csv(value: str | None) -> list[str]:
     return [p.strip() for p in value.split(",") if p.strip()]
 
 
+def read_secret_file(path: str) -> str:
+    return Path(path).read_text(encoding="utf-8").strip()
+
+
 def _read_secret(direct: str | None, file_path: str | None, what: str) -> str | None:
-    if direct and file_path:
-        raise ConfigError(f"set either {what} or {what}_FILE, not both")
+    """Value of the secret at start-up. With both set, the file wins and the
+    direct value is only a fallback for when the file cannot be read."""
     if file_path:
         try:
-            return Path(file_path).read_text(encoding="utf-8").strip()
-        except OSError as exc:  # pragma: no cover - depends on the host
+            return read_secret_file(file_path) or direct or None
+        except OSError as exc:
+            if direct:
+                return direct
             raise ConfigError(f"cannot read {what}_FILE: {exc.strerror}") from None
     return direct or None
 
@@ -61,6 +67,11 @@ class Settings:
     servers: tuple[KeaServer, ...]
     username: str | None = None
     password: str | None = field(default=None, repr=False)
+    # Read again while running (rotation without restart); `password` is the
+    # value at start-up and the fallback when the file cannot be read.
+    password_file: str | None = None
+    # KEA_PASSWORD, kept only as the fallback when KEA_PASSWORD_FILE is unreadable.
+    password_env: str | None = field(default=None, repr=False)
     # TLS: path to a CA bundle or a pinned self-signed certificate.
     ca_file: str | None = None
     client_cert: str | None = None
@@ -140,6 +151,8 @@ def load_settings(env: dict[str, str] | None = None) -> Settings:
         servers=servers,
         username=username,
         password=password,
+        password_file=e.get("KEA_PASSWORD_FILE") or None,
+        password_env=e.get("KEA_PASSWORD") or None,
         ca_file=e.get("KEA_CA_FILE") or None,
         client_cert=e.get("KEA_CLIENT_CERT") or None,
         client_key=e.get("KEA_CLIENT_KEY") or None,
